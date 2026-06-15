@@ -16,6 +16,11 @@ TAG="${IMAGE_TAG:-v1}"
 cd "$(dirname "$0")/.." # poc/
 TF_DIR="terraform"
 
+echo "=== 0. 認証情報を環境変数へ展開（Terraform 用）==="
+# Cursor の `aws login` プロファイルを Terraform/標準SDK が読める env に変換する
+eval "$(aws configure export-credentials --profile "$PROFILE" --format env)"
+export AWS_REGION="$REGION"
+
 echo "=== 1. ECR リポジトリを作成（イメージ push 先が必要）==="
 terraform -chdir="$TF_DIR" init -input=false
 terraform -chdir="$TF_DIR" apply -input=false -auto-approve -target=aws_ecr_repository.this

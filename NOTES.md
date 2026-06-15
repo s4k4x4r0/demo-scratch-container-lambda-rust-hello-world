@@ -49,6 +49,13 @@
 - `aarch64-unknown-linux-musl` は rustup 同梱の self-contained リンクで **musl-gcc 等の追加パッケージ不要**でビルドできた（純 Rust・C 依存なしのため）。`ldd` は "not a dynamic executable"
 - サイズ最適化プロファイル（opt-level=z / lto / codegen-units=1 / panic=abort / strip）適用で **bootstrap = 397,336 バイト（約 388KB）**（未最適化比較は検証4で実施）
 
+### 実 Lambda 動作結果（検証1・確定）
+
+- **scratch + 静的muslバイナリ + std-only 自作 Runtime API が実 Lambda（arm64）で動作した**。`aws lambda invoke` で `StatusCode: 200`、期待どおりの JSON 応答
+- イメージサイズ: docker ローカル **397kB**（実質バイナリ1個）／ECR 圧縮後 **214,421 バイト（約 209KB）**
+- コールドスタートの **Init Duration: 2.53ms**（※これは初期化フェーズのみ。コンテナイメージのロード/展開時間はここに含まれないと思われる → 検証5の論点に直結）
+- 構成: ECR + Lambda(Image, arm64, mem128, timeout10) + 実行ロール(AWSLambdaBasicExecutionRole)。Terraform で管理
+
 ### ビルド/デプロイ環境（確定）
 
 - 当初 Docker デーモンが無く crane（go-containerregistry）でイメージを手組みしたが、**「検証記事として一般的なやり方と乖離する」**ため不採用。devcontainer を **DooD（docker-outside-of-docker feature）** に変更し、通常の `docker build`（scratch マルチステージ）に統一した
@@ -76,6 +83,9 @@
 - -> ブログ: RIC の正体は「next をGET → response をPOST」のループだけ。std の TcpStream + 手書きHTTPで再現できる（`Connection: close` で実装が一段簡単になる）
 - -> ブログ: `aarch64-unknown-linux-musl` は追加の musl ツール無しで static バイナリが作れる（rustup の self-contained リンク）。`ldd` が "not a dynamic executable" になる
 - -> ブログ: Dockerfile は `FROM scratch` + `COPY` 1 行 + `ENTRYPOINT` だけ。中身は自作バイナリ 1 個
+- -> ブログ: scratch コンテナ（中身は自作バイナリのみ、シェルも libc も無し）が実 Lambda で普通に動く。イメージは docker 397kB / ECR圧縮後 約209KB
+- -> ブログ: Init Duration は 2.53ms と極小だが、これは初期化フェーズのみでイメージのロード時間は含まれない。「小さい=コールドスタート速い」の議論は Init Duration だけ見ても語れない（検証5で深掘り）
+- -> ブログ: Cursor の `aws login` プロファイル（login_session方式）は Terraform provider が直接読めず、`aws configure export-credentials` で env に展開する必要があった（ハマりポイント）
 
 ## 検証ログ補足（環境）
 
@@ -84,11 +94,11 @@
 ## TODO
 
 - [ ] サブエージェントによる企画レビュー
-- [ ] 検証1: scratch + 静的muslバイナリが Lambda で動くか
+- [x] 検証1: scratch + 静的muslバイナリが Lambda で動くか
   - [x] std-only ランタイム実装（next→response）
   - [x] static musl バイナリのビルド
   - [x] ローカル RIE で動作確認
-  - [ ] 実 Lambda へデプロイして invoke（devcontainer 再起動後）
+  - [x] 実 Lambda へデプロイして invoke（StatusCode 200）
 - [ ] 検証2: `lambda_runtime` クレートでベースライン構築
 - [ ] 検証3: std-only で Runtime API を自作
 - [ ] 検証4: サイズ最適化と比較
@@ -109,3 +119,12 @@
 - devcontainer に `docker-outside-of-docker` feature を追加、`poc/scripts/install-tools.sh` を新設し post-create から呼ぶ構成へ
 - `poc/Dockerfile`（scratch マルチステージ）と `poc/scripts/deploy.sh`（ECR push + Terraform apply + invoke）を整備
 - 次: devcontainer 再起動後に実 Lambda へデプロイして invoke を確認する（検証1 の最終確認）
+
+### 2026-06-15 23:20: 検証1 完了（実 Lambda で動作確認）
+
+- devcontainer リビルド後、Docker(Desktop, arm64)・各ツール導入を確認
+- `docker build` で scratch イメージ生成（arm64 / Entrypoint=/bootstrap / 397kB）
+- Terraform 認証で詰まり: `aws login` プロファイル（login_session方式）を provider が読めず `No valid credential sources found`。`aws configure export-credentials` で env に展開して解決（deploy.sh に組込み、provider から profile 指定を削除）
+- `deploy.sh` で ECR作成→push→Lambda作成→invoke 成功。`StatusCode: 200`、`{"message":"Hello from a scratch container on Lambda!",...}`
+- 計測: ECR圧縮後 214,421バイト、Init Duration 2.53ms
+- -> ブログ: 検証1のゴール「scratchが実Lambdaで動く」を達成。最重要リスクを解消

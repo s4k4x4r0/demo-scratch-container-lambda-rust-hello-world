@@ -8,9 +8,11 @@ terraform {
   }
 }
 
+# 認証は環境変数（AWS_ACCESS_KEY_ID 等）で渡す。
+# Cursor の `aws login` プロファイルは login_session 方式で provider が直接解釈
+# できないため、deploy.sh が `aws configure export-credentials` で env に展開する。
 provider "aws" {
-  region  = var.region
-  profile = var.aws_profile
+  region = var.region
 }
 
 # scratch イメージを置く ECR リポジトリ
