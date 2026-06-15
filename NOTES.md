@@ -37,11 +37,22 @@
 
 <!-- 確定した事実をトピック別に記録（検証で判明したら追記・訂正） -->
 
-### Lambda Runtime API（前提理解、要検証）
+### Lambda Runtime API（確定）
 
 - Lambdaコンテナが要求するのは厳密には「RIC」ではなく Runtime API の実装。RICはAWSが用意した実装の一つにすぎない
 - Runtime API は `AWS_LAMBDA_RUNTIME_API`（host:port）に対する平文HTTP。localhost 通信のため TLS 不要 → `TcpStream` + 手書き HTTP/1.1 で依存ゼロ実装が現実的
 - `bootstrap` という名前は Zip 版カスタムランタイム（provided.al2023）の規約。コンテナでは `ENTRYPOINT` 指定なので名前は任意
+- 実装パターン（最小）: GET `/2018-06-01/runtime/invocation/next` でリクエストID（`Lambda-Runtime-Aws-Request-Id` ヘッダ）と本文を受け取り、POST `/2018-06-01/runtime/invocation/{id}/response` で返す。`Connection: close` を送れば Content-Length 解析を省いて EOF まで読むだけで成立する
+
+### Rust 静的バイナリ / ビルド（確定）
+
+- `aarch64-unknown-linux-musl` は rustup 同梱の self-contained リンクで **musl-gcc 等の追加パッケージ不要**でビルドできた（純 Rust・C 依存なしのため）。`ldd` は "not a dynamic executable"
+- サイズ最適化プロファイル（opt-level=z / lto / codegen-units=1 / panic=abort / strip）適用で **bootstrap = 397,336 バイト（約 388KB）**（未最適化比較は検証4で実施）
+
+### ビルド/デプロイ環境（確定）
+
+- 当初 Docker デーモンが無く crane（go-containerregistry）でイメージを手組みしたが、**「検証記事として一般的なやり方と乖離する」**ため不採用。devcontainer を **DooD（docker-outside-of-docker feature）** に変更し、通常の `docker build`（scratch マルチステージ）に統一した
+- PoC 用ツール（Rust+musl / Terraform / aws-lambda-rie）の導入は `poc/scripts/install-tools.sh` に集約し、`post-create.sh` から呼ぶ（再現性確保）
 
 ## 方針
 
@@ -62,11 +73,22 @@
 - -> ブログ: サイズ最適化の手札（opt-level=z / lto / codegen-units=1 / panic=abort / strip / musl静的リンク / UPXのトレードオフ）
 - -> ブログ: 「イメージが小さい=コールドスタートが速い」は要検証。Lambdaの遅延ロード機構との関係を実測で語る（相関が弱いという反証が出たらそれ自体を主役級のネタにする）
 - -> ブログ: リード文で「なぜZipでなくコンテナか」「中身を覗くのが目的」を明示し、記事の動機を冒頭で宣言する
+- -> ブログ: RIC の正体は「next をGET → response をPOST」のループだけ。std の TcpStream + 手書きHTTPで再現できる（`Connection: close` で実装が一段簡単になる）
+- -> ブログ: `aarch64-unknown-linux-musl` は追加の musl ツール無しで static バイナリが作れる（rustup の self-contained リンク）。`ldd` が "not a dynamic executable" になる
+- -> ブログ: Dockerfile は `FROM scratch` + `COPY` 1 行 + `ENTRYPOINT` だけ。中身は自作バイナリ 1 個
+
+## 検証ログ補足（環境）
+
+- ローカル動作確認は `aws-lambda-rie <bootstrap>` でバイナリを直接 exec し、`POST :8080/2015-03-31/functions/function/invocations` で叩く方式（scratch イメージに RIE は含めない）
 
 ## TODO
 
 - [ ] サブエージェントによる企画レビュー
 - [ ] 検証1: scratch + 静的muslバイナリが Lambda で動くか
+  - [x] std-only ランタイム実装（next→response）
+  - [x] static musl バイナリのビルド
+  - [x] ローカル RIE で動作確認
+  - [ ] 実 Lambda へデプロイして invoke（devcontainer 再起動後）
 - [ ] 検証2: `lambda_runtime` クレートでベースライン構築
 - [ ] 検証3: std-only で Runtime API を自作
 - [ ] 検証4: サイズ最適化と比較
@@ -74,4 +96,16 @@
 
 ## ログ
 
-<!-- 時系列で検証結果を追記 -->
+### 2026-06-15 22:xx: 検証1 着手（std-only ランタイム実装 + ローカル動作確認）
+
+- `poc/` に依存ゼロの Rust カスタムランタイムを実装（`src/main.rs`、std のみ）
+- `aarch64-unknown-linux-musl` で static バイナリをビルド成功（397,336 バイト、`ldd` = not a dynamic executable）
+- `aws-lambda-rie` でローカル invoke 成功。`INVOKE RTDONE(status: success)`、期待どおりの JSON 応答を確認
+- -> ブログ: ここまでで「std だけで Runtime API は喋れる」ことが実証できた
+
+### 2026-06-15 22:xx: ビルド方式を crane → DooD(docker) に変更
+
+- 当初 Docker デーモン不在のため crane でイメージを手組みしていたが、検証記事として一般的でないため不採用
+- devcontainer に `docker-outside-of-docker` feature を追加、`poc/scripts/install-tools.sh` を新設し post-create から呼ぶ構成へ
+- `poc/Dockerfile`（scratch マルチステージ）と `poc/scripts/deploy.sh`（ECR push + Terraform apply + invoke）を整備
+- 次: devcontainer 再起動後に実 Lambda へデプロイして invoke を確認する（検証1 の最終確認）

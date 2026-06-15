@@ -1,0 +1,19 @@
+[package]
+name = "bootstrap"
+version = "0.1.0"
+edition = "2021"
+
+# 依存ゼロ。AWS SDK も lambda_runtime も使わず std だけで Runtime API を実装する。
+[dependencies]
+
+[[bin]]
+name = "bootstrap"
+path = "src/main.rs"
+
+# サイズ最優先の最適化プロファイル
+[profile.release]
+opt-level = "z"     # サイズ最小化
+lto = true          # リンク時最適化
+codegen-units = 1   # 最適化の機会を最大化
+panic = "abort"     # パニック巻き戻しコードを排除
+strip = true        # シンボル除去

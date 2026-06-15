@@ -15,3 +15,6 @@ pre-commit install
 
 # agent-browser skill（インストール先判定のためプロジェクトルートで実行。本体は commit SHA で固定）
 .agents/tools/node_modules/.bin/skills add vercel-labs/agent-browser#2c7991c9eccca1c9db6eee1a26a713414778de5a --skill agent-browser --agent claude-code cursor --yes
+
+# PoC 用ツール（Rust + musl / Terraform / aws-lambda-rie）の導入
+./poc/scripts/install-tools.sh
