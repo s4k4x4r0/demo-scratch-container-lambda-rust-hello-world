@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "wordpress": {
+      "command": ".agents/tools/node_modules/.bin/dotenv",
+      "args": ["--", ".agents/tools/node_modules/.bin/mcp-wordpress-server"],
+      "env": {
+        "WORDPRESS_URL": "https://www.cloudbuilders.jp/"
+      }
+    }
+  }
+}
