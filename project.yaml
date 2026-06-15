@@ -7,4 +7,6 @@ title: ""              # プロジェクトのタイトル（例: "Lambda Durabl
 #     title: "Lambda Durable Functionを試してみた"
 #     phase: idea_completed               # idea_completed | poc_completed | draft_completed | posted
 #     wordpress_post_id: null             # 投稿後にセットされる
-articles: []
+articles:
+  - id: smallest-docker-base-image-lambda
+    title: "世界一小さいDockerベースイメージ"
