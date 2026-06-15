@@ -15,13 +15,19 @@ provider "aws" {
   region = var.region
 }
 
-# scratch イメージを置く ECR リポジトリ
+locals {
+  # 比較する2つのランタイム実装
+  variants = toset(["std", "sdk"])
+}
+
+# 各バリアントのイメージを置く ECR リポジトリ
 resource "aws_ecr_repository" "this" {
-  name         = var.project
+  for_each     = local.variants
+  name         = "${var.project}-${each.key}"
   force_delete = true # 検証用: 中身ごと消せるように
 }
 
-# Lambda 実行ロール（最小: CloudWatch Logs へ書ければよい）
+# Lambda 実行ロール（2関数で共有。CloudWatch Logs へ書ければよい）
 resource "aws_iam_role" "lambda" {
   name = "${var.project}-exec"
 
@@ -40,13 +46,14 @@ resource "aws_iam_role_policy_attachment" "basic" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 }
 
-# scratch コンテナイメージで動く Lambda（arm64）
+# scratch コンテナイメージで動く Lambda（arm64）をバリアントごとに作成
 resource "aws_lambda_function" "this" {
-  function_name = var.project
+  for_each      = local.variants
+  function_name = "${var.project}-${each.key}"
   role          = aws_iam_role.lambda.arn
 
   package_type  = "Image"
-  image_uri     = "${aws_ecr_repository.this.repository_url}:${var.image_tag}"
+  image_uri     = "${aws_ecr_repository.this[each.key].repository_url}:${var.image_tag}"
   architectures = ["arm64"]
 
   memory_size = 128

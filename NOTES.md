@@ -56,6 +56,38 @@
 - コールドスタートの **Init Duration: 2.53ms**（※これは初期化フェーズのみ。コンテナイメージのロード/展開時間はここに含まれないと思われる → 検証5の論点に直結）
 - 構成: ECR + Lambda(Image, arm64, mem128, timeout10) + 実行ロール(AWSLambdaBasicExecutionRole)。Terraform で管理
 
+### 計測結果まとめ（検証2/4/5・確定）
+
+2構成を比較した。`std` = 依存ゼロ自作ランタイム（主役）、`sdk` = `lambda_runtime` クレート（ベースライン）。いずれも arm64 / scratch / 同一のサイズ最適化プロファイル。
+
+**バイナリサイズ（aarch64-musl 静的バイナリ）**
+
+| 構成 | 最適化なし(default release) | サイズ最適化あり | 削減率 |
+|---|---|---|---|
+| std（自作） | 4,705,664 B (約4.49MB) | **397,336 B (約388KB)** | **-91.6%** |
+| sdk（lambda_runtime） | 6,487,648 B (約6.19MB) | 856,288 B (約836KB) | -86.8% |
+
+- 最適化プロファイル（opt-level=z / lto / codegen-units=1 / panic=abort / strip）の効果は絶大（1桁減）
+- 同じ最適化でも **std は sdk の約46%のサイズ**。tokio/hyper 等の非同期ランタイムを引かない分が効いている
+
+**イメージサイズ（最適化ビルドをデプロイ）**
+
+| 構成 | docker ローカル | ECR 圧縮後 |
+|---|---|---|
+| std | 397kB | **214,421 B (約209KB)** |
+| sdk | 856kB | 471,456 B (約460KB) |
+
+**コールドスタート Init Duration（強制コールド × 各5回）**
+
+| 構成 | 計測値(ms) | 平均 |
+|---|---|---|
+| std | 3.13 / 2.07 / 2.81 / 2.93 / 2.78 | **約2.7ms** |
+| sdk | 5.09 / 5.33 / 3.83 / 4.59 / 4.69 | **約4.7ms** |
+
+- **重要な発見**: Init Duration は std の方が約1.7倍速い（≈2ms差）。ただしこの差は「イメージサイズ(209KB vs 460KB)」ではなく**ランタイム初期化コスト（tokio起動の有無）**に由来すると考えられる
+- Init Duration はあくまで初期化フェーズのみ。**コンテナイメージのpull/展開時間はここに現れない**（Lambdaの遅延ロード＋キャッシュが吸収）。よって「イメージが小さい→コールドスタートが速い」は Init Duration では直接観測できなかった → 当初の反証前提どおりの結果
+- 計測方法: `update-function-configuration` で環境変数を毎回書き換えて実行環境を作り直し、`invoke --log-type Tail` の REPORT 行から Init Duration を取得（`poc/scripts/measure-coldstart.sh`）
+
 ### ビルド/デプロイ環境（確定）
 
 - 当初 Docker デーモンが無く crane（go-containerregistry）でイメージを手組みしたが、**「検証記事として一般的なやり方と乖離する」**ため不採用。devcontainer を **DooD（docker-outside-of-docker feature）** に変更し、通常の `docker build`（scratch マルチステージ）に統一した
@@ -86,6 +118,9 @@
 - -> ブログ: scratch コンテナ（中身は自作バイナリのみ、シェルも libc も無し）が実 Lambda で普通に動く。イメージは docker 397kB / ECR圧縮後 約209KB
 - -> ブログ: Init Duration は 2.53ms と極小だが、これは初期化フェーズのみでイメージのロード時間は含まれない。「小さい=コールドスタート速い」の議論は Init Duration だけ見ても語れない（検証5で深掘り）
 - -> ブログ: Cursor の `aws login` プロファイル（login_session方式）は Terraform provider が直接読めず、`aws configure export-credentials` で env に展開する必要があった（ハマりポイント）
+- -> ブログ: サイズ最適化プロファイルの効果は1桁違う（std: 4.49MB→388KB / sdk: 6.19MB→836KB）。比較表で見せると効く
+- -> ブログ: 同じ最適化でも std-only は SDK版の約46%（388KB vs 836KB、ECRでは209KB vs 460KB）。非同期ランタイムを積まない軽さが数字で出る
+- -> ブログ: 【記事の山場・反証】コールドスタートの Init Duration は std≈2.7ms / sdk≈4.7ms。差は出たが原因は「イメージサイズ」ではなく「ランタイム初期化（tokio起動の有無）」。イメージのロード時間は Init Duration に現れず、Lambda の遅延ロード＋キャッシュが吸収している。「小さいイメージ＝速いコールドスタート」を単純には言えない、という結論
 
 ## 検証ログ補足（環境）
 
@@ -99,10 +134,10 @@
   - [x] static musl バイナリのビルド
   - [x] ローカル RIE で動作確認
   - [x] 実 Lambda へデプロイして invoke（StatusCode 200）
-- [ ] 検証2: `lambda_runtime` クレートでベースライン構築
-- [ ] 検証3: std-only で Runtime API を自作
-- [ ] 検証4: サイズ最適化と比較
-- [ ] 検証5: コールドスタート実測比較
+- [x] 検証2: `lambda_runtime` クレートでベースライン構築（デプロイ・invoke 成功）
+- [x] 検証3: std-only で Runtime API を自作（検証1で実装・実証済み）
+- [x] 検証4: サイズ最適化と比較（バイナリ/イメージのサイズ表を取得）
+- [x] 検証5: コールドスタート実測比較（std≈2.7ms / sdk≈4.7ms、反証どおりの結論）
 
 ## ログ
 
@@ -128,3 +163,12 @@
 - `deploy.sh` で ECR作成→push→Lambda作成→invoke 成功。`StatusCode: 200`、`{"message":"Hello from a scratch container on Lambda!",...}`
 - 計測: ECR圧縮後 214,421バイト、Init Duration 2.53ms
 - -> ブログ: 検証1のゴール「scratchが実Lambdaで動く」を達成。最重要リスクを解消
+
+### 2026-06-15 23:35: 検証2/4/5 完了（2バリアント比較）
+
+- `poc/` を `variants/std-runtime`（自作）と `variants/sdk-runtime`（lambda_runtime）の2バリアント構成に再編成
+- sdk版を musl 静的ビルド成功（856,288 B）。Terraform を for_each 化し2関数を同時デプロイ、両方 invoke 成功（StatusCode 200）
+- 検証4: 最適化有無×2構成のバイナリサイズ、docker/ECR イメージサイズを取得（→ 調査「計測結果まとめ」）
+- 検証5: `measure-coldstart.sh` で各5回の強制コールドスタート計測。std≈2.7ms / sdk≈4.7ms
+- -> ブログ: 差は出たがイメージサイズ由来ではなくランタイム初期化由来。当初の反証前提が実測で裏付けられた（記事の山場）
+- 全検証項目（1〜5）完了
