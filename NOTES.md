@@ -43,6 +43,12 @@
 - Runtime API は `AWS_LAMBDA_RUNTIME_API`（host:port）に対する平文HTTP。localhost 通信のため TLS 不要 → `TcpStream` + 手書き HTTP/1.1 で依存ゼロ実装が現実的
 - `bootstrap` という名前は Zip 版カスタムランタイム（provided.al2023）の規約。コンテナでは `ENTRYPOINT` 指定なので名前は任意
 - 実装パターン（最小）: GET `/2018-06-01/runtime/invocation/next` でリクエストID（`Lambda-Runtime-Aws-Request-Id` ヘッダ）と本文を受け取り、POST `/2018-06-01/runtime/invocation/{id}/response` で返す。`Connection: close` を送れば Content-Length 解析を省いて EOF まで読むだけで成立する
+- **正規のRICとの差分（記事で明示すべき割り切り）**:
+  - エラー報告（`/invocation/{id}/error`・`/init/error`）は未実装。正規のRICはエラーも報告する
+  - 持続接続のロングポーリングではなく毎回新規TCP接続＋`Connection: close`の簡略実装
+- **std-only HTTP 実装の落とし穴（要注記・重要）**:
+  - `read_to_end` で成立するのは **Runtime API サーバが `Connection: close` を尊重して接続を閉じるから**。keep-alive を強制されると `read_to_end` は無限ブロックする
+  - レスポンスが `Transfer-Encoding: chunked` だと、チャンク長の枠がボディに混入する。本実装は **Content-Length 前提・chunked 非対応・`/next` のペイロード未使用**だから成立している。イベント本文を実際にパースする読者がこのコードを流用すると壊れる
 
 ### Rust 静的バイナリ / ビルド（確定）
 
@@ -52,6 +58,11 @@
 ### 実 Lambda 動作結果（検証1・確定）
 
 - **scratch + 静的muslバイナリ + std-only 自作 Runtime API が実 Lambda（arm64）で動作した**。`aws lambda invoke` で `StatusCode: 200`、期待どおりの JSON 応答
+- **なぜ scratch（空イメージ）で動くのか**:
+  - 静的muslバイナリで libc 等の共有ライブラリ依存がない（`ldd` = not a dynamic executable）
+  - 接続先が `AWS_LAMBDA_RUNTIME_API`（ローカルの IP:port）なので **名前解決が不要** → scratch に `/etc/nsswitch.conf`・`/etc/hosts`・resolver が無くても動く（glibc 静的リンクだとここでハマりやすいが、musl静的 × ローカルIP の合わせ技で回避）
+  - 通信が平文HTTP（localhost）なので **TLS も CA証明書も不要**
+  - コンテナでは `bootstrap` の名前に意味はなく `ENTRYPOINT` で起動する
 - イメージサイズ: docker ローカル **397kB**（実質バイナリ1個）／ECR 圧縮後 **214,421 バイト（約 209KB）**
 - コールドスタートの **Init Duration: 2.53ms**（※これは初期化フェーズのみ。コンテナイメージのロード/展開時間はここに含まれないと思われる → 検証5の論点に直結）
 - 構成: ECR + Lambda(Image, arm64, mem128, timeout10) + 実行ロール(AWSLambdaBasicExecutionRole)。Terraform で管理
@@ -77,15 +88,28 @@
 | std | 397kB | **214,421 B (約209KB)** |
 | sdk | 856kB | 471,456 B (約460KB) |
 
+**UPX 圧縮（検証4・追加）**
+
+| 構成 | 圧縮前 | UPX後(--best --lzma) | 圧縮率 | ECR圧縮後 |
+|---|---|---|---|---|
+| std | 397,336 B | 162,540 B | 40.9% | 162,594 B |
+| sdk | 856,288 B | 339,080 B | 39.6% | （未デプロイ） |
+
+- バイナリは約40%まで縮む。ECR でも std は 214KB→162KB と小さくなる（UPX済バイナリはほぼ非圧縮なので ECR の gzip では縮まないが、元が小さい分 ECR でも勝つ）
+
 **コールドスタート Init Duration（強制コールド × 各5回）**
 
 | 構成 | 計測値(ms) | 平均 |
 |---|---|---|
-| std | 3.13 / 2.07 / 2.81 / 2.93 / 2.78 | **約2.7ms** |
-| sdk | 5.09 / 5.33 / 3.83 / 4.59 / 4.69 | **約4.7ms** |
+| std（通常） | 3.13 / 2.07 / 2.81 / 2.93 / 2.78 | **約2.7ms** |
+| sdk（通常） | 5.09 / 5.33 / 3.83 / 4.59 / 4.69 | **約4.7ms** |
+| std + UPX | 15.84 / 14.75 / 15.55 / 11.92 / 12.73 | **約14.2ms** |
 
-- **重要な発見**: Init Duration は std の方が約1.7倍速い（≈2ms差）。ただしこの差は「イメージサイズ(209KB vs 460KB)」ではなく**ランタイム初期化コスト（tokio起動の有無）**に由来すると考えられる
-- Init Duration はあくまで初期化フェーズのみ。**コンテナイメージのpull/展開時間はここに現れない**（Lambdaの遅延ロード＋キャッシュが吸収）。よって「イメージが小さい→コールドスタートが速い」は Init Duration では直接観測できなかった → 当初の反証前提どおりの結果
+- **発見1（ランタイム差）**: std は sdk より Init が約1.7倍速い（≈2ms差）。この差は「イメージサイズ(209KB vs 460KB)」ではなく**ランタイム初期化コスト（tokio起動の有無）に由来すると"推論"される**（変数を分離した対照実験まではしていない）
+- **発見2（UPXのトレードオフ）**: UPX はイメージを縮める（ECR 214KB→162KB）が、**解凍コストで Init Duration が約2.7ms→約14.2ms（約5倍）に悪化**。この sub-MB 帯では UPX はコールドスタートに不利で割に合わない
+- **重要な限界**: Init Duration はあくまで初期化フェーズのみ。**コンテナイメージの pull/展開時間はここに現れない**（Lambda の遅延ロード＋キャッシュが吸収する）。よって「イメージが小さい→コールドスタートが速い」は **Init Duration という指標では測れていない**（反証したのではなく計測対象外）。end-to-end の初回起動を測る別実験が必要
+- **一般化の注意**: 今回の比較は 209KB vs 460KB と**両方とも極小**で、そもそもサイズ差を検出できる土俵ではない。**この sub-MB 帯での観察**であり、数百MB級の大きいイメージでは初回ロード時間が効いてくる可能性がある（「イメージサイズは常に無関係」と読まれないよう記事で限定する）
+- **公平性メモ**: arm64 / scratch / mem128 / timeout10 / 同一最適化プロファイルは揃えた。ただし機能は非対等（std=固定JSON、sdk=ペイロードをデシリアライズ）で、これは「フレームワーク overhead の比較」。sdk は `rt-multi-thread` 指定で 128MB 低CPU環境では起動コストをやや盛っている
 - 計測方法: `update-function-configuration` で環境変数を毎回書き換えて実行環境を作り直し、`invoke --log-type Tail` の REPORT 行から Init Duration を取得（`poc/scripts/measure-coldstart.sh`）
 
 ### ビルド/デプロイ環境（確定）
@@ -120,11 +144,22 @@
 - -> ブログ: Cursor の `aws login` プロファイル（login_session方式）は Terraform provider が直接読めず、`aws configure export-credentials` で env に展開する必要があった（ハマりポイント）
 - -> ブログ: サイズ最適化プロファイルの効果は1桁違う（std: 4.49MB→388KB / sdk: 6.19MB→836KB）。比較表で見せると効く
 - -> ブログ: 同じ最適化でも std-only は SDK版の約46%（388KB vs 836KB、ECRでは209KB vs 460KB）。非同期ランタイムを積まない軽さが数字で出る
-- -> ブログ: 【記事の山場・反証】コールドスタートの Init Duration は std≈2.7ms / sdk≈4.7ms。差は出たが原因は「イメージサイズ」ではなく「ランタイム初期化（tokio起動の有無）」。イメージのロード時間は Init Duration に現れず、Lambda の遅延ロード＋キャッシュが吸収している。「小さいイメージ＝速いコールドスタート」を単純には言えない、という結論
+- -> ブログ: 【記事の山場】コールドスタートの Init Duration は std≈2.7ms / sdk≈4.7ms。差は出たが原因は「イメージサイズ」ではなく「ランタイム初期化（tokio起動の有無）と"考えられる"」。重要なのは **Init Duration にはイメージの pull/展開時間が現れない**こと＝この指標では「小さい=速い」を肯定も否定もできない（計測対象外）。「小さいイメージ＝速いコールドスタート」を単純には言えない、という結論。※sub-MB 帯の観察であり、数百MB級では話が変わりうる点を必ず限定する
+- -> ブログ: 【UPXのトレードオフ】UPX で std を 388KB→159KB（ECR 214KB→162KB）に縮められるが、解凍コストで Init Duration が 2.7ms→14.2ms（約5倍）に悪化。小さいバイナリでは UPX はコールドスタートに不利＝割に合わない、という実測オチ
+- -> ブログ: scratch で動く理由は「musl静的（共有ライブラリ非依存）× 接続先がローカルIP（名前解決不要）× 平文HTTP（TLS/CA不要）」の合わせ技。DNS/NSS が無くても動く点が地味に効いている
+- -> ブログ: 【コード流用の注意喚起】std-only HTTP は Content-Length 前提・chunked 非対応・`Connection: close`依存。hello-world だから成立しており、ペイロードを実パースする用途では壊れる旨を必ず注記する（読者の安全装置）
+- -> ブログ: std/sdk は「同じ仕事の比較」ではない（std=固定JSON / sdk=デシリアライズ）。フレームワーク overhead の比較だと正直に書く
 
 ## 検証ログ補足（環境）
 
 - ローカル動作確認は `aws-lambda-rie <bootstrap>` でバイナリを直接 exec し、`POST :8080/2015-03-31/functions/function/invocations` で叩く方式（scratch イメージに RIE は含めない）
+
+## 執筆フェーズ向けメモ
+
+- **コード解説の当たり（Rust未経験者向け）**: std版 `http_request` を噛み砕く必要あり。要点は ①`TcpStream::connect` でTCPを開く ②リクエスト行＋ヘッダを文字列で組み立て書き込む ③`\r\n\r\n` でヘッダ/ボディを分離 ④`read_to_end` で全部読む。sdk版は `#[tokio::main]`/`async` が「非同期ランタイム(tokio)を持ち込む」点を一行で説明するとサイズ差・起動差が腹落ちする
+- **コールドスタートの書き方（必須）**: 「反証した」ではなく「Init Duration では測れない（小サイズ帯の観察）」と正確に。tokio起動由来は"推論"トーンを維持。sub-MB 帯限定＋大イメージでは別という補足を入れる
+- **コード流用の注意（必須）**: chunked/keep-alive 前提の落とし穴を注記
+- 統計の誠実さ: コールドスタートは平均だけでなく中央値・レンジ併記を検討（n=5）
 
 ## TODO
 
@@ -172,3 +207,11 @@
 - 検証5: `measure-coldstart.sh` で各5回の強制コールドスタート計測。std≈2.7ms / sdk≈4.7ms
 - -> ブログ: 差は出たがイメージサイズ由来ではなくランタイム初期化由来。当初の反証前提が実測で裏付けられた（記事の山場）
 - 全検証項目（1〜5）完了
+
+### 2026-06-16 01:50: 検証結果レビュー反映 + UPX 追加検証
+
+- サブエージェントで NOTES.md と poc コードをレビュー。総合判断「執筆フェーズに進んでよい（ただしコールドスタートの言い回しと std-only HTTP の落とし穴注記は必須）」
+- 指摘を反映: コールドスタートを「反証」→「Init Duration では測れない（小サイズ帯の観察）」に正確化、tokio由来は推論トーンに、scratch が動く理由に DNS/NSS（ローカルIPで名前解決不要）を追加、std-only HTTP の chunked/keep-alive 前提の落とし穴を明記、std/sdk が非対等比較である点を明記
+- UPX を追加検証（ユーザー希望）: std 388KB→159KB（40.9%）、sdk 836KB→331KB（39.6%）。std+UPX をデプロイしコールドスタート計測 → Init Duration 約14.2ms（通常2.7msの約5倍）
+- -> ブログ: UPX はサイズを縮めるが解凍コストでコールドスタート悪化。小バイナリでは割に合わない（良い実測オチ）
+- 復旧: std 関数は v1 イメージに戻し invoke 正常確認済み
