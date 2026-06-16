@@ -1,0 +1,14 @@
+sequenceDiagram
+    participant LS as Lambda Service
+    participant API as Runtime API
+    participant FN as Function
+
+    Note over FN: コンテナ起動・初期化
+    loop 呼び出しごとに繰り返す
+        FN->>API: GET /runtime/invocation/next
+        LS->>API: イベントを供給
+        API-->>FN: イベント + Request ID
+        Note over FN: イベントを処理
+        FN->>API: POST /runtime/invocation/{id}/response
+        API-->>LS: 実行結果を返す
+    end

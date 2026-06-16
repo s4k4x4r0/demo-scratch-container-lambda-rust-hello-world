@@ -27,22 +27,7 @@ Lambda の実行環境は、起動したプロセスに対して次に処理す�
 
 登場人物は3つです。外部からの呼び出しを受け付ける **Lambda Service**、実行環境内に立っているローカルの **Runtime API**、そして私たちのコンテナで動く **Function**。この3者のやり取りを図にすると次のようになります。
 
-```mermaid
-sequenceDiagram
-    participant LS as Lambda Service
-    participant API as Runtime API
-    participant FN as Function
-
-    Note over FN: コンテナ起動・初期化
-    loop 呼び出しごとに繰り返す
-        FN->>API: GET /runtime/invocation/next
-        LS->>API: イベントを供給
-        API-->>FN: イベント + Request ID
-        Note over FN: イベントを処理
-        FN->>API: POST /runtime/invocation/{id}/response
-        API-->>LS: 実行結果を返す
-    end
-```
+![Lambda Service・Runtime API・Function が next と response でやり取りするシーケンス図](images/runtime-api-sequence.png)
 
 ポイントは、**通信を始めるのは常に Function 側**だということです。Function が `next` を取りに行き（ポーリング）、処理して `response` を返す。このループを回し続けるのがカスタムランタイムの仕事で、Runtime API はその窓口にすぎません。
 

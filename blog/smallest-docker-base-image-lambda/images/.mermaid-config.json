@@ -1,0 +1,18 @@
+{
+  "theme": "base",
+  "themeVariables": {
+    "fontFamily": "Noto Sans CJK JP, sans-serif",
+    "fontSize": "16px",
+    "primaryColor": "#eef3fb",
+    "primaryBorderColor": "#3b6fd6",
+    "primaryTextColor": "#1f2937",
+    "actorBkg": "#eef3fb",
+    "actorBorder": "#3b6fd6",
+    "actorTextColor": "#1f2937",
+    "signalColor": "#374151",
+    "signalTextColor": "#374151",
+    "noteBkgColor": "#fff4d6",
+    "noteBorderColor": "#e0b34d",
+    "loopTextColor": "#3b6fd6"
+  }
+}
