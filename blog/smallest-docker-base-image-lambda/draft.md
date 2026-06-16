@@ -1,5 +1,7 @@
 # 世界一小さいDockerベースイメージ「scratch」でLambdaを動かす
 
+![巨大なベースイメージ（約40MB）から、中身が空の scratch（約209KB）へ](images/hero-scratch-lambda.png)
+
 AWS Lambda はコンテナイメージでデプロイできます。そのとき多くの人は AWS 提供の Lambda 用ベースイメージ（`public.ecr.aws/lambda/...`）を使うでしょう。でも実は、**あのベースイメージは使わなくてもよい**のです。なんなら、中身が空っぽの「世界一小さいベースイメージ」`scratch` でも Lambda は動きます。理由は、Lambda が求めているのが「Runtime API を喋るプロセス」だけだからです。本記事では scratch で Lambda を動かし、ついでに Runtime API を自力で実装してイメージをどこまで小さくできるか試します。
 
 ## この記事の要約
@@ -22,6 +24,27 @@ Lambda の実行環境は、起動したプロセスに対して次に処理す�
 1. `GET /runtime/invocation/next` … 次の呼び出しを待つ（来るまでブロックされる）
 2. 受け取ったイベントを処理する
 3. `POST /runtime/invocation/{requestId}/response` … 結果を返す
+
+登場人物は3つです。外部からの呼び出しを受け付ける **Lambda Service**、実行環境内に立っているローカルの **Runtime API**、そして私たちのコンテナで動く **Function**。この3者のやり取りを図にすると次のようになります。
+
+```mermaid
+sequenceDiagram
+    participant LS as Lambda Service
+    participant API as Runtime API
+    participant FN as Function
+
+    Note over FN: コンテナ起動・初期化
+    loop 呼び出しごとに繰り返す
+        FN->>API: GET /runtime/invocation/next
+        LS->>API: イベントを供給
+        API-->>FN: イベント + Request ID
+        Note over FN: イベントを処理
+        FN->>API: POST /runtime/invocation/{id}/response
+        API-->>LS: 実行結果を返す
+    end
+```
+
+ポイントは、**通信を始めるのは常に Function 側**だということです。Function が `next` を取りに行き（ポーリング）、処理して `response` を返す。このループを回し続けるのがカスタムランタイムの仕事で、Runtime API はその窓口にすぎません。
 
 AWS が各言語向けに配っている **RIC（Runtime Interface Client）** は、このループを実装したライブラリです。`public.ecr.aws/lambda/...` のベースイメージも、それを同梱しているにすぎません。本質的に必要なのは「RIC」でも「Lambda 用ベースイメージ」でもありません。**Runtime API を喋るプロセス**そのものです。
 
