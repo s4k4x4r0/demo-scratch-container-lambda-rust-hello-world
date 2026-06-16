@@ -1,10 +1,10 @@
 # 世界一小さいDockerベースイメージ「scratch」でLambdaを動かす
 
-![巨大なベースイメージ（約40MB）から、中身が空の scratch（約209KB）へ](images/hero-scratch-lambda.png)
-
 AWS Lambda はコンテナイメージでデプロイできます。そのとき多くの人は AWS 提供の Lambda 用ベースイメージ（`public.ecr.aws/lambda/...`）を使うでしょう。でも実は、**あのベースイメージは使わなくてもよい**のです。なんなら、中身が空っぽの「世界一小さいベースイメージ」`scratch` でも Lambda は動きます。理由は、Lambda が求めているのが「Runtime API を喋るプロセス」だけだからです。本記事では scratch で Lambda を動かし、ついでに Runtime API を自力で実装してイメージをどこまで小さくできるか試します。
 
 ## この記事の要約
+
+![巨大なベースイメージ（約40MB）から、中身が空の scratch（約209KB）へ](images/hero-scratch-lambda.png)
 
 - Lambda のコンテナは、AWS 提供のベースイメージでなくても動く。極端な話 `scratch`（空イメージ）でもよい
 - Lambda が要求するのは「Lambda Runtime API を喋るプロセス」だけ。AWS が配る RIC（Runtime Interface Client）はその実装の1つにすぎない
