@@ -13,7 +13,7 @@ AWS Lambda はコンテナイメージでデプロイできます。そのとき
 
 > サンプルコード一式は以下のリポジトリにあります。
 >
-> （GitHub リポジトリの URL をここに記載）
+> https://github.com/s4k4x4r0/demo-scratch-container-lambda-rust-hello-world
 
 ## 1. Lambda で動かせるコンテナの条件
 
