@@ -1,0 +1,15 @@
+# syntax=docker/dockerfile:1
+# 比較用: AWS 提供のベースイメージ provided:al2023 に同じ自作バイナリを載せた版。
+# scratch 版との「ベースイメージのサイズ差」と、その影響を見るために使う。
+
+FROM rust:1.96-slim AS builder
+RUN rustup target add aarch64-unknown-linux-musl
+WORKDIR /build
+COPY Cargo.toml ./
+COPY src ./src
+RUN cargo build --release --target aarch64-unknown-linux-musl
+
+# AWS 提供の OS-only ベースイメージ（カスタムランタイム用）
+FROM public.ecr.aws/lambda/provided:al2023
+COPY --from=builder /build/target/aarch64-unknown-linux-musl/release/bootstrap ${LAMBDA_RUNTIME_DIR}/bootstrap
+CMD [ "handler" ]
