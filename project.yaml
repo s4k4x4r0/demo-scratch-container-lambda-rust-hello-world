@@ -10,5 +10,5 @@ title: ""              # プロジェクトのタイトル（例: "Lambda Durabl
 articles:
   - id: smallest-docker-base-image-lambda
     title: "世界一小さいDockerベースイメージ"
-    phase: draft_completed
-    wordpress_post_id: null
+    phase: posted
+    wordpress_post_id: 7709
